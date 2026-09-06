@@ -1,0 +1,252 @@
+# MemoryBridge
+
+**Invisible, durable memory fabric for AI agents.**
+
+MemoryBridge is deliberately smaller than a "Memory OS". It does not ask the user to manage retrieval policies,
+indexes or dashboards. Once connected, Codex, OpenClaw and Hermes can treat it like infrastructure: conversations
+are captured to a crash-safe local spool, synced to a central Qdrant-backed MCP memory source, and archived
+automatically. Each agent may keep using its own native memory/index. When that native index is absent or
+unavailable, MemoryBridge provides a bounded fallback chain.
+
+> **Every conversation is capturable. Every stored record is recoverable. Every index is rebuildable.**
+
+## The fixed fallback contract
+
+| Concern | Order | Status |
+|---|---|---|
+| Retrieval | Agent native index -> Qwen/Qdrant | **Required** |
+| Retrieval | Vector -> lexical | **Built in** |
+| Retrieval | -> raw/recent | **Built in** |
+| Write | MCP/service unavailable -> local atomic spool -> retry | **Required** |
+| Recovery | Live Qdrant -> verified snapshot archive | **Required** |
+
+The project intentionally stops there. No auto-tuned ranking policy, no dashboard, no Redis/Kafka, no graph DB and
+no autonomous deletion system.
+
+## Architecture
+
+```text
+                             central server
+                    +-----------------------------+
+                    |       MemoryBridge MCP      |
+                    | scan/since/get/put/ack      |
+                    | search (fallback only)      |
+                    +-------------+---------------+
+                                  |
+                                  v
+                              live Qdrant
+                      raw source       fallback vectors
+                          |                    ^
+                          |                    |
+                          |             qwen3-embedding:0.6b
+                          |             via New API (optional)
+                          |
+                          +--> verified snapshot + JSONL.GZ + SHA256 --> CloudDrive2
+
+  Codex -------------------+       OpenClaw ----------------+       Hermes ----------------+
+  native index first       |       native index first      |       native index first     |
+  turn hooks + reconcile   |       typed hooks -> spool    |       SessionDB finalize     |
+             local fsync --+-------------------------------+-------------------------------+
+                                        |
+                                  background retry
+                                        |
+                                        v
+                                  MemoryBridge MCP
+```
+
+`qwen3:4b-instruct` is intentionally **not** on the reliability path. It can later be used as an optional curator
+(extraction/dedup/summarization), but a model outage must never prevent capture, storage, sync or raw retrieval.
+
+## MCP tools
+
+Core source/sync tools:
+
+- `memory_put` — durable raw write; indexing happens later.
+- `memory_scan` — first import/native-index bootstrap with an opaque cursor.
+- `memory_since` — incremental stream for MemoryBridge-owned writes.
+- `memory_get` — fetch one record.
+- `memory_recent` — model-free last-resort read path.
+- `memory_ack` — consumer reports delivered/indexed cursor.
+- `memory_status` — head cursor, per-consumer lag in records, pending/indexed counts, archive presence and fallback state.
+
+Optional fallback retrieval:
+
+- `memory_search` — tries Qwen/Qdrant vector search, then deterministic lexical matching, then raw recent memories.
+
+Clients with a healthy native index should prefer it and may never call `memory_search`.
+
+## Why the local model still matters
+
+Configure your New API/OpenAI-compatible endpoint:
+
+```env
+MEMORYBRIDGE_EMBED_BASE_URL=https://your-new-api/v1
+MEMORYBRIDGE_EMBED_API_KEY=...
+MEMORYBRIDGE_EMBED_MODEL=qwen3-embedding:0.6b
+```
+
+The worker asynchronously builds a generation-scoped fallback collection such as
+`memorybridge_fallback__<model-hash>__<dimension>`. A model/dimension change therefore creates a fresh disposable
+index instead of corrupting an old embedding space. If the model device is offline, raw writes continue and remain
+`index_status=pending`; the worker catches up automatically when the model returns. Search degrades to lexical/raw.
+
+You may also point `MEMORYBRIDGE_VECTOR_COLLECTIONS` at existing Qdrant vector collections whose vectors are
+compatible with the configured embedding model. This lets MemoryBridge use a current snapshot/index without
+forcing a migration.
+
+## Quick deployment
+
+```bash
+cp .env.example .env
+$EDITOR .env
+
+# The container runs as uid/gid 10001. A bind-mounted archive path must be writable by it.
+# For a normal local filesystem, pre-create it before the first compose start:
+sudo install -d -o 10001 -g 10001 "$(grep '^MEMORYBRIDGE_ARCHIVE_DIR=' .env | cut -d= -f2-)"
+
+docker compose up -d --build
+```
+
+If the archive path is a CloudDrive2/FUSE mount that does not support `chown`, configure that mount so uid/gid
+`10001` can create, rename and fsync files in the archive directory before starting the worker.
+
+Recommended production topology:
+
+```text
+Internet -> HTTPS reverse proxy :443 -> MemoryBridge :8765 -> 127.0.0.1:6333 Qdrant
+                                                     -> New API model node (optional)
+CloudDrive2 mount <---------------- archive worker
+```
+
+Do **not** expose Qdrant publicly. Keep `MEMORYBRIDGE_HOST=127.0.0.1` when the HTTPS reverse proxy runs on the same
+host. Static `MEMORYBRIDGE_BEARER_TOKENS` are intended for a single trusted operator; use a distinct token per
+device and rotate a leaked token immediately.
+
+The worker is intentionally boring: it retries pending vector indexing and periodically creates archives. Point
+`MEMORYBRIDGE_ARCHIVE_DIR` at a CloudDrive2-mounted directory if desired.
+
+## Sealed archive format
+
+For each raw/source collection the worker creates (derived fallback-vector indexes are rebuildable and are not
+archived by default):
+
+```text
+archive/<collection>/
+  <qdrant-name>.snapshot
+  <qdrant-name>.snapshot.jsonl.gz
+  <qdrant-name>.snapshot.manifest.json
+```
+
+An archive is not accepted merely because Qdrant returned a snapshot filename. MemoryBridge immediately restores
+the new snapshot into a disposable verification collection, reads the restored records back, computes a semantic
+fingerprint, and generates the portable `JSONL.GZ` from that restored copy. Only then is the manifest finalized.
+The manifest also contains SHA-256 hashes. Restore verifies the files and semantic fingerprint and refuses to
+overwrite a live collection unless `--force` is explicit.
+
+```bash
+memorybridge snapshot-create --collection memorybridge_raw
+memorybridge archive-verify /path/to/archive/...manifest.json
+memorybridge restore-latest memorybridge_raw --force
+```
+
+### Client/archive verification node
+
+When the server's backup job writes raw Qdrant snapshots to a CloudDrive2/FUSE mount, the client device can verify
+that external format without pretending to be the Qdrant host:
+
+```bash
+memorybridge deployment-seal \
+  --archive-dir /var/lib/memorybridge/archive \
+  --archive-only
+```
+
+This read-only check validates `latest.json`, every retained `.snapshot` against its `.sha256` sidecar, the latest
+snapshot tar structure, the recorded 03:00-hour timestamp, retention inventory and owner-only permissions. The
+timestamp check proves the time of a retained artifact; it cannot prove that the server's daily job never missed a
+run. Add `--max-age-hours 30` when freshness is part of the operator's policy.
+
+For a destructive recovery drill, point the command at a dedicated temporary Qdrant instance. It generates or
+accepts only a `__memorybridge_seal_` collection name, restores the snapshot, reads it back, and confirms cleanup:
+
+```bash
+memorybridge deployment-seal \
+  --archive-dir /var/lib/memorybridge/archive \
+  --drill-qdrant-url http://127.0.0.1:16333 \
+  --latest-only
+```
+
+The drill URL is never inferred from the live Qdrant URL. Do not point it at a production Qdrant. The command only
+reports full `SEALED` when archive security/integrity, an explicit live Qdrant probe, an explicit read-only MCP
+`memory_status` probe and the isolated recovery drill all pass. `python scripts/deployment_seal.py ...` is an
+equivalent checkout-local entry point.
+
+## Zero-friction capture
+
+The important rule is **never perform network work inside a host-agent shutdown/message hook**. Hooks only fsync a
+small local file. A background spool daemon performs MCP delivery with exponential backoff.
+
+Run on each client device as a background process, or install the included user service:
+
+```bash
+memorybridge spool-sync --daemon
+```
+
+For the included systemd user unit, store persistent client settings in `~/.config/memorybridge.env`:
+
+```env
+MEMORYBRIDGE_MCP_URL=https://memory.example.com/mcp
+MEMORYBRIDGE_MCP_TOKEN=YOUR_DEVICE_TOKEN
+MEMORYBRIDGE_SPOOL_DIR=~/.memorybridge/spool
+```
+
+Then install and enable it:
+
+```bash
+mkdir -p ~/.config/systemd/user
+cp deploy/systemd/memorybridge-spool.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now memorybridge-spool.service
+```
+
+Integration examples live in `integrations/`:
+
+- `integrations/codex/` — native `UserPromptSubmit` + `Stop` local fsync and `SessionEnd` persisted-transcript reconciliation.
+- `integrations/openclaw/` — typed `message_received` + `agent_end` local capture plugin and remote MCP configuration.
+- `integrations/hermes/` — native `on_session_finalize` hook reading Hermes' already-persisted `SessionDB` and locally spooling it.
+
+The integrations are intentionally thin. They capture/sync; they do not duplicate each agent's native memory logic.
+
+## Operating model
+
+Normal operation requires no UI and no manual memory management. Useful engineering commands are deliberately
+limited:
+
+```bash
+memorybridge status
+memorybridge index-once
+memorybridge spool-sync
+memorybridge snapshot-create
+memorybridge archive-verify "$MANIFEST"
+memorybridge restore-latest "$COLLECTION" --force
+memorybridge deployment-seal --archive-dir /path/to/external-snapshot-archive --archive-only
+```
+
+## Failure behavior
+
+| Failure | Behavior |
+|---|---|
+| MCP/network unavailable on a client | local spool keeps records and retries later |
+| malformed local spool record | quarantined; later valid records continue |
+| New API / embedding model unavailable | writes continue; vector indexing stays pending; lexical/raw retrieval works |
+| fallback vector collection unavailable | lexical -> raw/recent |
+| host agent native index unavailable | `memory_search` provides server fallback |
+| Qdrant restart | clients keep spooling; server resumes after Qdrant returns |
+| live collection corrupted/lost | verified archive restore; JSONL.GZ remains readable even if snapshot compatibility changes |
+
+## Scope boundary
+
+MemoryBridge is a **memory source and recovery fabric**, not a universal memory intelligence layer. The durable API
+returns semantic records rather than Qdrant/HNSW internals. Models, indexes, agents and even MCP itself are treated
+as replaceable adapters around durable memory.
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) and [SECURITY.md](SECURITY.md).
