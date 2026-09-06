@@ -125,6 +125,21 @@ device and rotate a leaked token immediately.
 The worker is intentionally boring: it retries pending vector indexing and periodically creates archives. Point
 `MEMORYBRIDGE_ARCHIVE_DIR` at a CloudDrive2-mounted directory if desired.
 
+To keep separate backups for the two durable collections, install the optional host
+backup unit below so MemoryBridge's own durable `memorybridge_raw` records and `memorybridge_meta` sequence/ack
+metadata are archived without changing other jobs. Configure the example container name and path before use.
+
+```bash
+sudo deploy/install-memorybridge-cloud-backup.sh
+sudo systemctl start memorybridge-cloud-backup.service  # optional immediate first run
+```
+
+The sample timer writes one independently verifiable archive per collection each day under
+`memorybridge-archive/memorybridge_raw/` and `memorybridge-archive/memorybridge_meta/`. Each run uploads the
+snapshot through the CloudDrive2 container, verifies the remote SHA-256 and sidecar, atomically advances that
+collection's `latest.json`, then removes only the newly created local Qdrant snapshot. A failed upload leaves the
+source snapshot available for retry and returns a failed systemd result.
+
 ## Sealed archive format
 
 For each raw/source collection the worker creates (derived fallback-vector indexes are rebuildable and are not
