@@ -200,12 +200,20 @@ function Assert-OpenSSHFiles {
         if ($CheckSignatures -and [IO.Path]::GetExtension($path) -in @('.exe', '.dll') -and
             -not (Test-MicrosoftOpenSSHSignature $path)) { throw ('Invalid Microsoft signature: ' + $entry.Name) }
     }
-    foreach ($item in @(Get-ChildItem -LiteralPath $Directory -Recurse -Force)) {
-        Assert-NotReparsePoint $item.FullName
-        if ($CheckAcl) { Assert-OpenSSHApplicationAcl $item.FullName }
-        if (-not $item.PSIsContainer) {
-            $relative = $item.FullName.Substring($Directory.TrimEnd('\').Length + 1).Replace('\', '/')
-            if ($Package.Files.PSObject.Properties.Name -notcontains $relative) { throw 'Unexpected file in standalone OpenSSH directory.' }
+    $allowed = @($Package.Files.PSObject.Properties | ForEach-Object { $_.Name })
+    $pending = New-Object 'System.Collections.Generic.Queue[object]'
+    $pending.Enqueue([pscustomobject]@{ Path = $Directory; Prefix = '' })
+    while ($pending.Count -gt 0) {
+        $current = $pending.Dequeue()
+        foreach ($item in @(Get-ChildItem -LiteralPath $current.Path -Force)) {
+            Assert-NotReparsePoint $item.FullName
+            if ($CheckAcl) { Assert-OpenSSHApplicationAcl $item.FullName }
+            $relative = if ($current.Prefix) { $current.Prefix + '/' + $item.Name } else { $item.Name }
+            if ($item.PSIsContainer) {
+                $pending.Enqueue([pscustomobject]@{ Path = $item.FullName; Prefix = $relative })
+            } elseif ($allowed -notcontains $relative) {
+                throw 'Unexpected file in standalone OpenSSH directory.'
+            }
         }
     }
 }

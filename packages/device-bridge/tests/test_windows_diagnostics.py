@@ -24,6 +24,7 @@ class WindowsDiagnosticsTests(unittest.TestCase):
     def run_powershell(self, body):
         prelude = r"""
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
 Set-StrictMode -Version Latest
 $tokens = $null; $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile(__SOURCE__, [ref]$tokens, [ref]$errors)
@@ -41,7 +42,7 @@ function Set-Acl { throw 'Unexpected ACL mutation' }
             script = Path(directory) / "fixture.ps1"
             script.write_text(prelude + "\n" + body, encoding="utf-8-sig")
             result = subprocess.run([POWERSHELL, "-NoLogo", "-NoProfile", "-NonInteractive", "-File", str(script)],
-                                    capture_output=True, text=True, timeout=30)
+                                    capture_output=True, text=True, encoding="utf-8", timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return json.loads(result.stdout.strip().splitlines()[-1])
 
@@ -135,9 +136,9 @@ function Assert-Administrator { }
 function Get-ManagedState { throw 'Invalid managed state fixture' }
 """, encoding="utf-8-sig")
             result = subprocess.run([POWERSHELL, "-NoLogo", "-NoProfile", "-NonInteractive", "-File", str(root / SOURCE.name)],
-                                    capture_output=True, text=True, timeout=30)
+                                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
             self.assertEqual(result.returncode, 1)
-            self.assertIn("Invalid managed state fixture", result.stdout + result.stderr)
+            self.assertIn("Invalid managed state fixture", " ".join((result.stdout + result.stderr).split()))
 
 
 if __name__ == "__main__":
