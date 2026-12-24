@@ -1,0 +1,35 @@
+[Unit]
+Description=Device Bridge authenticated device discovery and multimodal GUI MCP
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=device-bridge-mcp
+Group=device-bridge-mcp
+WorkingDirectory=/opt/device-bridge-mcp
+LoadCredential=runtime.json:/etc/device-bridge-mcp/config.json
+ExecStart=/opt/device-bridge-mcp/venv/bin/python /opt/device-bridge-mcp/device_mcp_server.py --config %d/runtime.json
+Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+UMask=0077
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadOnlyPaths=/var/lib/device-bridge-mcp
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+InaccessiblePaths=/var/lib/device-bridge-controller /var/lib/memorybridge /var/lib/wdb-relay
+
+[Install]
+WantedBy=multi-user.target

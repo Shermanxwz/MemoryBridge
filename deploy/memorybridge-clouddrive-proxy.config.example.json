@@ -1,0 +1,9 @@
+{
+  "container": "archive-drive",
+  "relay_host": "REPLACE_WITH_VERIFIED_RELAY_ADDRESS",
+  "relay_port": 22,
+  "relay_user": "mb-cloud-relay",
+  "bind_port": 10853,
+  "identity_file": "/etc/memorybridge-clouddrive-proxy/id_ed25519",
+  "known_hosts_file": "/etc/memorybridge-clouddrive-proxy/known_hosts"
+}

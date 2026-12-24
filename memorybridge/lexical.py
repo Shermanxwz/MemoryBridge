@@ -7,14 +7,19 @@ from collections.abc import Iterable
 
 from .models import SearchHit
 
-IDENT_RE = re.compile(r"[A-Za-z0-9_./:@-]+|[\u3400-\u9fff]")
+IDENT_RE = re.compile(r"[A-Za-z0-9_./:@-]+|[\u3400-\u9fff]+")
 
 
 def tokens(text: str) -> list[str]:
-    base = [m.group(0).lower() for m in IDENT_RE.finditer(text)]
-    cjk = [t for t in base if len(t) == 1 and "\u3400" <= t <= "\u9fff"]
-    grams = [cjk[i] + cjk[i + 1] for i in range(len(cjk) - 1)]
-    return base + grams
+    out: list[str] = []
+    for match in IDENT_RE.finditer(text):
+        token = match.group(0).lower()
+        if all("\u3400" <= char <= "\u9fff" for char in token):
+            out.append(token)
+            out.extend(token[index:index + 2] for index in range(len(token) - 1))
+        else:
+            out.append(token)
+    return out
 
 
 def lexical_rank(query: str, docs: Iterable[tuple[str, str, str, dict]], *, limit: int) -> list[SearchHit]:

@@ -2,17 +2,21 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import getpass
 import json
 import os
 import sys
 from pathlib import Path
 
 from .config import Settings
+from .consolidation import run_consolidation
 from .deployment import run_deployment_seal
+from .grounding import run_reality_grounding
 from .models import MemoryPut
 from .service import MemoryService
 from .snapshot import SnapshotManager
 from .spool import LocalSpool, spool_transcript, sync_daemon, sync_once
+from .vault import SecretVault, VaultError, initialize_key, parse_acl, parse_connectors
 
 
 def _print(value) -> None:
@@ -45,6 +49,24 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("status")
 
+    vi = sub.add_parser("vault-init", help="Create the owner-only encryption key for the optional credential vault")
+    vi.add_argument("--force", action="store_true", help="Replace the existing key; this makes old vault data unreadable")
+
+    vp = sub.add_parser("vault-put", help="Add or rotate one credential locally; never pass its value as an argument")
+    vp.add_argument("alias")
+    vp.add_argument("--kind", default="generic")
+    vp.add_argument("--username")
+    vp.add_argument("--connector", action="append", default=[])
+    vp.add_argument("--expires-at")
+    vp.add_argument("--stdin", action="store_true", help="Read the secret value from stdin instead of an interactive prompt")
+    vp.add_argument("--replace", action="store_true")
+
+    vl = sub.add_parser("vault-list", help="List credential metadata without showing values")
+    vl.add_argument("--principal", action="append", default=[])
+
+    vr = sub.add_parser("vault-remove", help="Remove one credential locally")
+    vr.add_argument("alias")
+
     sc = sub.add_parser("snapshot-create")
     sc.add_argument("--collection", action="append")
 
@@ -57,6 +79,29 @@ def build_parser() -> argparse.ArgumentParser:
 
     ix = sub.add_parser("index-once")
     ix.add_argument("--limit", type=int, default=50)
+
+    sb = sub.add_parser("search-index-backfill", help="Idempotently backfill the unified search index")
+    sb.add_argument("--source", action="append", help="One configured source collection; may be repeated")
+    sb.add_argument("--page-size", type=int, default=128)
+    sb.add_argument("--batch-size", type=int)
+    sb.add_argument("--max-pages", type=int, help="Bound one run; the next run resumes from its checkpoint")
+    sb.add_argument("--reconcile", action="store_true", help="Rescan sources without deleting the derived index")
+
+    sr = sub.add_parser("search-index-retry", help="Retry failed unified search-index records")
+    sr.add_argument("--limit", type=int, default=32)
+    sr.add_argument("--force", action="store_true", help="Retry now, ignoring the per-record backoff")
+
+    gr = sub.add_parser("ground-reality", help="Import operator-provided observations and refresh Living Truth")
+    gr.add_argument("--no-local-files", action="store_true")
+
+    cf = sub.add_parser("consolidate-facts", help="Run zero-external-token autonomous fact consolidation")
+    cf.add_argument("--dry-run", action="store_true")
+    cf.add_argument("--max-records", type=int, default=60)
+    cf.add_argument("--no-local-files", action="store_true")
+
+    sub.add_parser("living-brief", help="Print the current rendered Living Truth Brief")
+    lf = sub.add_parser("living-facts", help="List active or superseded Living Truth facts")
+    lf.add_argument("--status", default="active", choices=("active", "superseded", "all"))
 
     ds = sub.add_parser(
         "deployment-seal",
@@ -106,6 +151,56 @@ async def _async_main(args: argparse.Namespace, settings: Settings) -> None:
         finally:
             await service.close()
         return
+    if args.cmd == "search-index-backfill":
+        sources = tuple(args.source) if args.source else settings.all_source_collections
+        unknown = set(sources) - set(settings.all_source_collections)
+        if unknown:
+            raise SystemExit(f"source collections are not configured: {', '.join(sorted(unknown))}")
+        service = MemoryService(settings)
+        try:
+            _print(await service.backfill_search_index(
+                source_collections=sources,
+                page_size=args.page_size,
+                batch_size=args.batch_size,
+                max_pages=args.max_pages,
+                reconcile=args.reconcile,
+            ))
+        finally:
+            await service.close()
+        return
+    if args.cmd == "search-index-retry":
+        service = MemoryService(settings)
+        try:
+            _print(await service.retry_search_index_failures(limit=args.limit, force=args.force))
+        finally:
+            await service.close()
+        return
+    if args.cmd == "ground-reality":
+        _print(await run_reality_grounding(settings, sync_local_files=not args.no_local_files))
+        return
+    if args.cmd == "consolidate-facts":
+        _print(await run_consolidation(
+            settings,
+            max_records=max(1, args.max_records),
+            sync_local_files=not args.no_local_files,
+            dry_run=args.dry_run,
+        ))
+        return
+    if args.cmd == "living-brief":
+        service = MemoryService(settings)
+        try:
+            _print(await service.get("living-brief"))
+        finally:
+            await service.close()
+        return
+    if args.cmd == "living-facts":
+        service = MemoryService(settings)
+        try:
+            st = None if args.status == "all" else args.status
+            _print(await service.living_truth.list_facts(status=st, use_cache=False))
+        finally:
+            await service.close()
+        return
     manager = SnapshotManager(settings)
     try:
         if args.cmd == "snapshot-create":
@@ -117,9 +212,60 @@ async def _async_main(args: argparse.Namespace, settings: Settings) -> None:
         await manager.close()
 
 
+def _open_vault(settings: Settings) -> SecretVault:
+    return SecretVault(
+        db_path=settings.vault_db_path,
+        key_path=settings.vault_key_file,
+        acl=parse_acl(settings.vault_acl),
+        connectors=parse_connectors(settings.vault_connectors),
+        connector_timeout=settings.vault_connector_timeout,
+        audit_retention_days=settings.vault_audit_retention_days,
+    )
+
+
 def main() -> None:
     args = build_parser().parse_args()
     settings = Settings()
+    if args.cmd == "vault-init":
+        _print(initialize_key(settings.vault_key_file, force=args.force))
+        return
+    if args.cmd in {"vault-put", "vault-list", "vault-remove"}:
+        try:
+            if args.cmd == "vault-put":
+                value = sys.stdin.read() if args.stdin else getpass.getpass("Credential value (hidden): ")
+                if args.stdin:
+                    value = value.rstrip("\n")
+                vault = _open_vault(settings)
+                try:
+                    _print(
+                        vault.put(
+                            alias=args.alias,
+                            value=value,
+                            kind=args.kind,
+                            username=args.username,
+                            connectors=tuple(args.connector),
+                            expires_at=args.expires_at,
+                            replace=args.replace,
+                        )
+                    )
+                finally:
+                    vault.close()
+            elif args.cmd == "vault-list":
+                vault = _open_vault(settings)
+                try:
+                    principals = tuple(args.principal) or tuple(parse_acl(settings.vault_acl))
+                    _print(vault.list_metadata(principals))
+                finally:
+                    vault.close()
+            else:
+                vault = _open_vault(settings)
+                try:
+                    _print(vault.remove(args.alias))
+                finally:
+                    vault.close()
+        except VaultError as exc:
+            raise SystemExit(str(exc)) from exc
+        return
     if args.cmd == "spool-put":
         content = sys.stdin.read() if args.stdin else args.content
         if not content:

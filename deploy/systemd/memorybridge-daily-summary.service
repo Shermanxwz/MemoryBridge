@@ -1,0 +1,30 @@
+[Unit]
+Description=MemoryBridge daily local conversation summarizer
+After=network-online.target ollama.service memorybridge-spool-root.service docker.service
+Wants=network-online.target ollama.service
+StartLimitIntervalSec=12h
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+EnvironmentFile=/etc/memorybridge/server.env
+EnvironmentFile=-/etc/memorybridge/daily-summary.env
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONPATH=/opt/memorybridge
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/opt/memorybridge-venv/bin/python -m memorybridge.daily_summary
+ExecStopPost=/opt/memorybridge-venv/bin/python /opt/memorybridge/scripts/memorybridge_backup_status.py publish-summary
+TimeoutStartSec=2h
+Restart=on-failure
+RestartSec=5min
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=false
+ReadOnlyPaths=%h/.codex -%h/.dsh -%h/.minimax -%h/.local/state/codex-app-server-web -/var/lib/codex-web-dots -/var/lib/codex-web-muse-mcp -/var/lib/codex-web-gemini
+ReadWritePaths=%h/.memorybridge /var/lib/memorybridge -%h/.agents -%h/.codex/AGENTS.md -%h/.gemini
+
+[Install]
+WantedBy=multi-user.target

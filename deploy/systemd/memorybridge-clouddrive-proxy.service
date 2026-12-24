@@ -1,0 +1,38 @@
+[Unit]
+Description=MemoryBridge CloudDrive download route through its dedicated SSH relay
+Requires=docker.service
+PartOf=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=root
+Group=root
+ExecStartPre=/usr/bin/python3 /usr/local/libexec/memorybridge-clouddrive-proxy.py --check-config
+ExecStart=/usr/bin/python3 /usr/local/libexec/memorybridge-clouddrive-proxy.py
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=15s
+KillMode=control-group
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_CHROOT CAP_SYS_PTRACE CAP_DAC_READ_SEARCH CAP_KILL
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target docker.service

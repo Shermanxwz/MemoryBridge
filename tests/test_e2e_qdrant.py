@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import socket
 import subprocess
 import threading
 import time
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -18,6 +20,7 @@ from mcp.client.streamable_http import streamable_http_client
 from memorybridge.config import Settings
 from memorybridge.models import MemoryPut
 from memorybridge.qdrant import QdrantHTTP
+from memorybridge.search_index import search_point_id
 from memorybridge.service import MemoryService
 from memorybridge.snapshot import SnapshotManager
 from memorybridge.spool import LocalSpool, sync_once
@@ -35,18 +38,23 @@ class _EmbeddingHandler(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         length = int(self.headers.get("content-length", "0"))
         body = json.loads(self.rfile.read(length) or b"{}")
-        text = body.get("input", "")
-        if isinstance(text, list):
-            text = " ".join(str(x) for x in text)
-        lower = str(text).lower()
-        if "architecture" in lower or "omega" in lower:
-            vector = [1.0, 0.05, 0.0, 0.0]
-        elif "cooking" in lower or "apple" in lower:
-            vector = [0.05, 1.0, 0.0, 0.0]
-        else:
-            vector = [0.0, 0.0, 1.0, 0.0]
+        texts = body.get("input", "")
+        if not isinstance(texts, list):
+            texts = [texts]
+        dimensions = int(body.get("dimensions", 4))
+        rows = []
+        for index, text in enumerate(texts):
+            lower = str(text).lower()
+            if "architecture" in lower or "omega" in lower:
+                base = [1.0, 0.05, 0.0, 0.0]
+            elif "cooking" in lower or "apple" in lower:
+                base = [0.05, 1.0, 0.0, 0.0]
+            else:
+                base = [0.0, 0.0, 1.0, 0.0]
+            vector = (base + [0.0] * dimensions)[:dimensions]
+            rows.append({"object": "embedding", "index": index, "embedding": vector})
         payload = json.dumps(
-            {"object": "list", "data": [{"object": "embedding", "index": 0, "embedding": vector}]}
+            {"object": "list", "data": rows}
         ).encode()
         self.send_response(200)
         self.send_header("content-type", "application/json")
@@ -105,29 +113,33 @@ def embedding_server():
         thread.join(timeout=5)
 
 
-def _settings(tmp_path: Path, *, embed_base_url: str) -> Settings:
+def _settings(tmp_path: Path, *, embed_base_url: str, search_v2_enabled: bool = False) -> Settings:
+    namespace = hashlib.sha256(str(tmp_path).encode()).hexdigest()[:10]
+    prefix = f"mb_e2e_{namespace}"
     return Settings(
         qdrant_url=os.environ["MEMORYBRIDGE_E2E_QDRANT_URL"].rstrip("/"),
         qdrant_api_key="",
-        write_collection="mb_seal_raw",
+        write_collection=f"{prefix}_raw",
         source_collections=(),
         vector_collections=(),
-        fallback_collection="mb_seal_fallback",
-        meta_collection="mb_seal_meta",
+        fallback_collection=f"{prefix}_fallback",
+        meta_collection=f"{prefix}_meta",
+        search_index_collection=f"{prefix}_search",
         embed_base_url=embed_base_url,
         embed_model="seal-embedding",
         embed_dim=4 if embed_base_url else None,
+        search_v2_enabled=search_v2_enabled,
         embed_timeout=1,
         lexical_max_points=5000,
         archive_dir=tmp_path / "archive",
-        snapshot_collections=("mb_seal_raw",),
+        snapshot_collections=(f"{prefix}_raw",),
         snapshot_retention=2,
     )
 
 
 @pytest.mark.asyncio
 async def test_full_qdrant_fallback_and_recovery_chain(tmp_path: Path, embedding_server: str):
-    settings = _settings(tmp_path, embed_base_url=embedding_server)
+    settings = _settings(tmp_path, embed_base_url=embedding_server, search_v2_enabled=True)
     _wait_for_qdrant(settings.qdrant_url)
     service = MemoryService(settings)
     snapshots = SnapshotManager(settings)
@@ -163,11 +175,24 @@ async def test_full_qdrant_fallback_and_recovery_chain(tmp_path: Path, embedding
 
         indexed = await service.index_pending(limit=10)
         assert indexed["indexed"] == 2
+        assert indexed["search_indexed"] == 2
+        fallback_collection = settings.fallback_generation(4)
+        fallback_point = await service.qdrant.get_point(fallback_collection, put1["id"])
+        assert fallback_point is not None
+        assert fallback_point["payload"]["index_status"] == "indexed"
+        assert fallback_point["payload"]["fallback_collection"] == fallback_collection
+        backfill = await service.backfill_search_index()
+        assert backfill["search_index"]["coverage_complete"] is True
+        assert backfill["search_index"]["indexed_count"] == 2
         vector = await service.search("architecture omega", limit=2)
-        assert vector.mode == "vector"
+        assert vector.mode == "vector", vector.diagnostics
+        assert vector.strategy == "hybrid"
+        assert vector.coverage_complete is True
         assert vector.hits[0].id == put1["id"]
 
-        degraded_settings = _settings(tmp_path, embed_base_url="http://127.0.0.1:1/v1")
+        degraded_settings = _settings(
+            tmp_path, embed_base_url="http://127.0.0.1:1/v1", search_v2_enabled=False
+        )
         degraded = MemoryService(degraded_settings)
         try:
             lexical = await degraded.search("architecture omega", limit=2)
@@ -201,6 +226,15 @@ async def test_full_qdrant_fallback_and_recovery_chain(tmp_path: Path, embedding
         assert recovered is not None
         assert recovered["content"] == first.content
 
+        # Source snapshots preserve indexed flags but not disposable vectors.
+        # A normal worker pass must rebuild them without a destructive reset.
+        await service.qdrant.delete_collection(fallback_collection)
+        assert (await service.index_pending(limit=10))["indexed"] == 2
+        recovered_search = await service.search("architecture omega", limit=2)
+        assert recovered_search.mode == "vector"
+        assert recovered_search.hits[0].id == put1["id"]
+        assert (await service.index_pending(limit=10))["indexed"] == 0
+
         with pytest.raises(RuntimeError, match="refuse destructive restore"):
             await snapshots.restore_latest(settings.write_collection)
         forced = await snapshots.restore_latest(settings.write_collection, force=True)
@@ -211,14 +245,68 @@ async def test_full_qdrant_fallback_and_recovery_chain(tmp_path: Path, embedding
 
 
 @pytest.mark.asyncio
+async def test_real_qdrant_reuses_validated_legacy_vectors_and_reembeds_tagged_other_model(
+    tmp_path: Path, embedding_server: str,
+):
+    base = _settings(tmp_path, embed_base_url=embedding_server, search_v2_enabled=True)
+    legacy = f"{base.search_index_collection.rsplit('_search', 1)[0]}_legacy"
+    settings = replace(
+        base,
+        source_collections=(legacy,),
+        search_index_dim=2,
+        search_reuse_vector_collections=(legacy,),
+    )
+    _wait_for_qdrant(settings.qdrant_url)
+    service = MemoryService(settings)
+    generation = settings.search_generation(2)
+    try:
+        await service.qdrant.ensure_vector_collection(legacy, size=2)
+        await service.qdrant.upsert_vector_points(legacy, [
+            {
+                "id": 1,
+                "vector": [1.0, 0.05],
+                "payload": {"content": "architecture omega legacy source vector"},
+            },
+            {
+                "id": 2,
+                "vector": [0.0, 1.0],
+                "payload": {
+                    "content": "cooking apple legacy source vector",
+                    "embedding_model": "nomic-embed-text",
+                },
+            },
+        ])
+
+        result = await service.backfill_search_index(page_size=2)
+        assert result["search_index"]["coverage_complete"] is True
+        assert result["search_index"]["by_source"][legacy]["reused_vectors"] == 1
+        assert await service.qdrant.count(legacy) == 2
+
+        reused = await service.qdrant.get_point(generation, search_point_id(legacy, 1))
+        reembedded = await service.qdrant.get_point(generation, search_point_id(legacy, 2))
+        assert reused["payload"]["embedding_source"] == "validated_source_vector"
+        assert reembedded["payload"]["embedding_source"] == "qwen_generated"
+        assert reembedded["payload"]["embedding_model"] == settings.embed_model
+        found = await service.search("architecture omega legacy", limit=5)
+        assert found.coverage_complete is True
+        assert any(hit.source_collection == legacy and hit.source_id == "1" for hit in found.hits)
+    finally:
+        for collection in (legacy, generation, settings.meta_collection):
+            if await service.qdrant.collection_exists(collection):
+                await service.qdrant.delete_collection(collection)
+        await service.close()
+
+
+@pytest.mark.asyncio
 async def test_local_spool_through_bearer_protected_mcp_http_to_qdrant(tmp_path: Path):
     qdrant_url = os.environ["MEMORYBRIDGE_E2E_QDRANT_URL"].rstrip("/")
     _wait_for_qdrant(qdrant_url)
     port = _free_port()
     mcp_url = f"http://127.0.0.1:{port}/mcp"
     token = "seal-wire-token"
-    write_collection = "mb_seal_wire_raw"
-    meta_collection = "mb_seal_wire_meta"
+    namespace = hashlib.sha256(str(tmp_path).encode()).hexdigest()[:10]
+    write_collection = f"mb_e2e_{namespace}_wire_raw"
+    meta_collection = f"mb_e2e_{namespace}_wire_meta"
     env = os.environ.copy()
     env.update(
         {

@@ -4,10 +4,17 @@ Documentation=https://qdrant.tech/documentation/concepts/snapshots/
 Requires=docker.service
 After=docker.service network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=2h
+StartLimitBurst=8
 
 [Service]
 Type=oneshot
 User=root
-ExecStart=/usr/local/sbin/memorybridge-cloud-backup.py
+Environment=PYTHONPATH=/opt/memorybridge
+ExecStartPre=/opt/memorybridge-venv/bin/python /opt/memorybridge/scripts/memorybridge_backup_status.py capture-status
+ExecStart=/opt/memorybridge-venv/bin/python /usr/local/sbin/memorybridge-cloud-backup.py
+ExecStopPost=/opt/memorybridge-venv/bin/python /opt/memorybridge/scripts/memorybridge_backup_status.py mark-if-failed memorybridge
 EnvironmentFile=-/etc/memorybridge/cloud-backup.env
 TimeoutStartSec=2h
+Restart=on-failure
+RestartSec=15min

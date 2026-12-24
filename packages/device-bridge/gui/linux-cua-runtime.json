@@ -1,0 +1,24 @@
+{
+  "SchemaVersion": 1,
+  "Version": "0.71.1",
+  "ReleaseTag": "cua-driver-rs-v0.71.1",
+  "Platform": "linux",
+  "Architecture": "x64",
+  "License": "MIT",
+  "DownloadUrl": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.71.1/cua-driver-rs-0.71.1-linux-x86_64-binary.tar.gz",
+  "Sha256": "dd0bb3b33c58e7dd4a9157fcd37671c82d3f06c2f617afd14ead8e593a378a1c",
+  "Size": 30645280,
+  "ArchiveType": "tar.gz",
+  "MainBinary": "cua-driver",
+  "Files": {
+    "cua-driver": "b77627b5d6664134b74055c04dec33bfbf84118b1dc3fd4a5e3c4e1f00d9eefa",
+    "cua-cursor-theme": "5ed5b706b4098f7217dbfa5ff5d0ee0e2aa29fff2e08cb32742e3d7f1533c889",
+    "libcua_driver_sdk.so": "1446039c2ee20a5dc228568f57df7c20ef08687f29eccd1776730816c153c24b",
+    "cua_driver_node_runtime.node": "288d168e326d45f6880c7e86538b7a9da5fdf035a6bb75336ffc27096644ff71",
+    "cua_driver_abi.h": "e952620e41ac81b2d900886c7b0a24ebc6268a4edb8df88cc9971ae34af4ba0d",
+    "wayland-helper/winrects@cua/metadata.json": "6714ce491a37d8762511ff2c56fb21ec3948b83a03f211e5356574c85aacbfde",
+    "wayland-helper/winrects@cua/extension.js": "c4d8fd0abbbf9590b8407c5e9269cdac39e73c4dd1d26860e60e79947bfdc78c",
+    "wayland-helper/install.sh": "1f36c163562d8d7a3a711e69625adc33895a511a1ca0f2bb8f516c3aca0906fb",
+    "wayland-helper/README.md": "ff22f8a9fd0deba0d9cf9e9886ec5597b1d7c8279caadb0451707aef2fbff19b"
+  }
+}

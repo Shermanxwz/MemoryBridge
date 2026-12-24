@@ -1,0 +1,12 @@
+[Unit]
+Description=Periodically auto-enable Device-Bridge GUI on online enrolled devices
+
+[Timer]
+OnBootSec=90s
+OnUnitActiveSec=3min
+RandomizedDelaySec=15s
+Persistent=true
+Unit=device-bridge-gui-sync.service
+
+[Install]
+WantedBy=timers.target

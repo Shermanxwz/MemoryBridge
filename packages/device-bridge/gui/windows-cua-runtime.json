@@ -1,0 +1,28 @@
+{
+  "SchemaVersion": 1,
+  "Version": "0.71.1",
+  "ReleaseTag": "cua-driver-rs-v0.71.1",
+  "Platform": "windows",
+  "Architecture": "x64",
+  "License": "MIT",
+  "SignerOrganization": "Cua AI, Inc.",
+  "DownloadUrl": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.71.1/cua-driver-rs-0.71.1-windows-x86_64-binary.zip",
+  "Sha256": "e588382f657eb35c76fa036ef13f6d24e47d254772a31b3b7e78c36e9fb6fe26",
+  "Size": 32922184,
+  "ArchiveType": "zip",
+  "MainBinary": "cua-driver.exe",
+  "SignedFiles": [
+    "cua-driver.exe",
+    "cua-driver-uia.exe",
+    "cua-cursor-theme.exe",
+    "cua_driver_sdk.dll"
+  ],
+  "Files": {
+    "cua-driver.exe": "d8bf1d6f6fd45e9f4c2277fd8d38cb3088a3bea056d8169745761da97ffd770d",
+    "cua-cursor-theme.exe": "0e0dd79bec89b894036be3459bf97226655bff0f9c47d37d7e7d4ef63cd3cefb",
+    "cua-driver-uia.exe": "5b6e3ffcb095c0998f5f2eb49533a92331ed773eec875c2ba3beeade956ec8b0",
+    "cua_driver_sdk.dll": "c9ce762a96dadb7493105d98eece239eb1eef6f628e7dc5d1dc539174afcfd81",
+    "cua_driver_node_runtime.node": "d149593f2c73a70b59b96a1d052085a9dcad3922c0cd71087293ac65e258961c",
+    "cua_driver_abi.h": "c17169f41da321baa5e7e953323c3ad660b00790176ba381e93189fba3506587"
+  }
+}

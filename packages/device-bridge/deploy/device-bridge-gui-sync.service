@@ -1,0 +1,11 @@
+[Unit]
+Description=Device-Bridge automatic GUI (cua-driver) enrollment reconciler
+After=network-online.target device-bridge-mcp.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/local/bin/device-bridge gui-sync
+Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+TimeoutStartSec=900

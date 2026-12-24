@@ -1,0 +1,23 @@
+[Unit]
+Description=Device Bridge private automatic device registration
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/memorybridge/packages/device-bridge
+ExecStart=/usr/bin/python3 /opt/memorybridge/packages/device-bridge/bridge.py serve-bootstrap
+Environment=PYTHONDONTWRITEBYTECODE=1
+UMask=0077
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/device-bridge-controller /var/lib/wdb-relay/.ssh
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

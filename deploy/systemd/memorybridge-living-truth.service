@@ -1,0 +1,24 @@
+[Unit]
+Description=MemoryBridge operator-selected observations and Living Truth brief sync
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+EnvironmentFile=/etc/memorybridge/server.env
+EnvironmentFile=-/etc/memorybridge/daily-summary.env
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONPATH=/opt/memorybridge
+ExecStart=/opt/memorybridge-venv/bin/python -m memorybridge.cli ground-reality
+TimeoutStartSec=60
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=false
+ReadOnlyPaths=-/var/lib/device-bridge-mcp -/opt/memorybridge/packages/device-bridge
+ReadWritePaths=-%h/.agents -%h/.codex/AGENTS.md -%h/.gemini/config/GEMINI.md /var/lib/memorybridge
+
+[Install]
+WantedBy=multi-user.target

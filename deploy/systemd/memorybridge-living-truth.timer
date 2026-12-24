@@ -1,0 +1,12 @@
+[Unit]
+Description=Periodically ground MemoryBridge Living Truth against live host reality (0 tokens)
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=30min
+RandomizedDelaySec=1min
+Persistent=true
+Unit=memorybridge-living-truth.service
+
+[Install]
+WantedBy=timers.target

@@ -14,7 +14,14 @@ install -m 0644 "$repo_dir/deploy/systemd/memorybridge-cloud-backup.service" \
     /etc/systemd/system/memorybridge-cloud-backup.service
 install -m 0644 "$repo_dir/deploy/systemd/memorybridge-cloud-backup.timer" \
     /etc/systemd/system/memorybridge-cloud-backup.timer
-
+install -m 0644 "$repo_dir/deploy/systemd/memorybridge-daily-summary.timer" \
+    /etc/systemd/system/memorybridge-daily-summary.timer
+install -m 0644 "$repo_dir/deploy/systemd/memorybridge-daily-summary.service" \
+    /etc/systemd/system/memorybridge-daily-summary.service
+install -m 0644 "$repo_dir/deploy/systemd/memorybridge-service-backup.service" \
+    /etc/systemd/system/memorybridge-service-backup.service
+install -m 0644 "$repo_dir/deploy/systemd/memorybridge-service-backup.timer" \
+    /etc/systemd/system/memorybridge-service-backup.timer
 install -d -m 0750 /etc/memorybridge
 if [ ! -e /etc/memorybridge/cloud-backup.env ]; then
     install -m 0600 "$repo_dir/deploy/memorybridge-cloud-backup.env.example" \
@@ -23,4 +30,9 @@ fi
 
 systemctl daemon-reload
 systemctl enable --now memorybridge-cloud-backup.timer
+systemctl restart memorybridge-daily-summary.timer
+if [ -f /etc/memorybridge-recovery/identity.txt ]; then
+    command -v age >/dev/null
+    systemctl enable --now memorybridge-service-backup.timer
+fi
 echo "installed memorybridge-cloud-backup.timer; use systemctl start memorybridge-cloud-backup.service for an immediate run"

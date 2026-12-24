@@ -1,377 +1,122 @@
 # MemoryBridge
 
-**Invisible, durable memory fabric for AI agents.**
+**Durable AI memory and live control of your Windows and Linux devices, through one MCP server.**
 
-MemoryBridge is deliberately smaller than a "Memory OS". It does not ask the user to manage retrieval policies,
-indexes or dashboards. Once connected, Codex, OpenClaw and Hermes can treat it like infrastructure: conversations
-are captured to a crash-safe local spool, synced to a central Qdrant-backed MCP memory source, and archived
-automatically. Each agent may keep using its own native memory/index. When that native index is absent or
-unavailable, MemoryBridge provides a bounded fallback chain.
+[简体中文](README.zh-CN.md) · [Device-Bridge](packages/device-bridge/README.md) · [Architecture](ARCHITECTURE.md) · [Security](SECURITY.md) · [MIT](LICENSE)
 
-> **Every conversation is capturable. Every stored record is recoverable. Every index is rebuildable.**
+An incident starts on a laptop, continues in a browser, and ends on a workstation. Your assistant can retrieve the last deployment decision, identify the right machine, inspect its screen, and run a check using a Vault alias. You decide which capabilities each deployment offers.
 
-## The fixed fallback contract
+| Local-first memory & Living Truth | Device-Bridge & multimodal control |
+| --- | --- |
+| Capture client sessions to a durable spool. Reconcile into Qdrant, combine vector and lexical results, and keep source records available during embedding outages. | Enroll Windows and Linux machines through an outbound SSH tunnel. Device listeners stay on loopback. The controller holds the access keys. |
+| Summarize daily activity, consolidate durable facts from quoted evidence, and refresh a compact brief as facts change. | Use an encrypted Credential Vault for shell access and a pinned **cua-driver** for native screenshots, accessibility trees and permitted desktop actions. |
+| Keep local snapshots, optionally encrypt archives with age, and verify recovery from a separate Qdrant instance. | Enable GUI access per device. A key-free discovery catalog and a separate protected GUI registry feed the same MCP endpoint. |
 
-| Concern | Order | Status |
-|---|---|---|
-| Retrieval | Agent native index -> Qwen/Qdrant | **Required** |
-| Retrieval | Vector -> lexical | **Built in** |
-| Retrieval | -> raw/recent | **Built in** |
-| Write | MCP/service unavailable -> local atomic spool -> retry | **Required** |
-| Recovery | Live Qdrant -> verified snapshot archive | **Required** |
-
-The project intentionally stops there. No auto-tuned ranking policy, no dashboard, no Redis/Kafka, no graph DB and
-no autonomous deletion system.
-
-## Architecture
-
-```text
-                             central server
-                    +-----------------------------+
-                    |       MemoryBridge MCP      |
-                    | scan/since/get/put/ack      |
-                    | search (fallback only)      |
-                    +-------------+---------------+
-                                  |
-                                  v
-                              live Qdrant
-                      raw source       fallback vectors
-                          |                    ^
-                          |                    |
-                          |             qwen3-embedding:0.6b
-                          |             via New API (optional)
-                          |
-                          +--> verified snapshot + JSONL.GZ + SHA256 --> CloudDrive2
-
-  Codex -------------------+       OpenClaw ----------------+       Hermes ----------------+
-  native index first       |       native index first      |       native index first     |
-  turn hooks + reconcile   |       typed hooks -> spool    |       SessionDB finalize     |
-             local fsync --+-------------------------------+-------------------------------+
-                                        |
-                                  background retry
-                                        |
-                                        v
-                                  MemoryBridge MCP
+```mermaid
+flowchart LR
+  Clients["Codex · Claude Code · Antigravity · DSH · OpenClaw · Hermes · ChatGPT"] --> MCP["MemoryBridge MCP"]
+  Clients --> Spool["Local spool"]
+  Spool --> MCP
+  MCP --> Q["Qdrant · source + index"]
+  Q --> Facts["Daily summaries · Living Truth"]
+  Q --> Backup["Local snapshots · optional encrypted CloudDrive"]
+  MCP --> Catalog["Device catalog"]
+  MCP --> Vault["Vault + SSH adapter"]
+  MCP --> GUI["GUI registry"]
+  GUI --> Relay["Loopback relay"]
+  Vault --> Relay
+  Win["Windows · OpenSSH + cua-driver"] -->|outbound| Relay
+  Lin["Linux · OpenSSH + cua-driver"] -->|outbound| Relay
 ```
 
-`qwen3:4b-instruct` is intentionally **not** on the reliability path. It can later be used as an optional curator
-(extraction/dedup/summarization), but a model outage must never prevent capture, storage, sync or raw retrieval.
+## Explore an enrolled desktop
 
-## MCP tools
+The controller is included under [packages/device-bridge](packages/device-bridge/). Connect the MCP client once and select an exact `device_name`. No password, private key or GUI token goes into the prompt.
 
-Core source/sync tools:
+| Step | Tool | Result |
+| --- | --- | --- |
+| Find the machine | `device_bridge_list`, `device_bridge_usage` | Platform, exact device name, authorized alias, shell syntax and GUI availability. A catalog entry alone does not prove connectivity. |
+| Inspect a desktop | `device_gui_list`, `device_gui_state` | Optional live probe, window IDs, processes and UI elements. |
+| See what the user sees | `device_gui_screenshot` | A native MCP image. Limit the capture to one window or request an accessibility tree alongside it. |
+| Take one action | `device_gui_tools`, `device_gui_call` | Discover allowed actions at runtime, call one by name with its documented arguments, then inspect the resulting state. |
+| Check the channel | `device_gui_session` | Review or reset the selected GUI session. |
+| Run a command | `credential_use` | The Vault enforces subject and alias access. The SSH adapter checks the stored host key, sets timeouts and bounds output. Raw credentials stay with the connector. |
 
-- `memory_put` — durable raw write; indexing happens later.
-- `memory_scan` — first import/native-index bootstrap with an opaque cursor.
-- `memory_since` — incremental stream for MemoryBridge-owned writes.
-- `memory_get` — fetch one record.
-- `memory_recent` — model-free last-resort read path.
-- `memory_ack` — consumer reports delivered/indexed cursor.
-- `memory_status` — head cursor, per-consumer lag in records, pending/indexed counts, archive presence and fallback state.
+For a Linux machine enrolled as `lab-1`, call `device_gui_state` with `{"device_name":"lab-1"}`, choose a window, then pass its ID to `device_gui_screenshot`. To ask for the machine name, use the alias returned by `device_bridge_usage` with `credential_use`.
 
-Optional fallback retrieval:
-
-- `memory_search` — tries Qwen/Qdrant vector search, then deterministic lexical matching, then raw recent memories.
-
-Clients with a healthy native index should prefer it and may never call `memory_search`.
-
-## What "connected" means
-
-Registering an MCP URL gives an agent access to MemoryBridge tools; it does **not** let the server observe or
-capture conversations that the host agent never sends. A client is capture-enabled only when all four links exist:
-
-1. the agent's native lifecycle adapter writes each turn or finalized session;
-2. the adapter fsyncs an owner-only local spool without doing network work in the hook;
-3. a background spool daemon delivers pending records to authenticated MCP; and
-4. the server's worker asynchronously indexes stored raw records.
-
-`memory_put` is the durable write boundary. It commits raw data first, then the worker builds the configured
-generation-scoped vector index. If New API or Qdrant indexing is unavailable, the raw record remains durable and
-search falls back to lexical/raw retrieval.
-
-## Why the local model still matters
-
-Configure your New API/OpenAI-compatible endpoint:
-
-```env
-MEMORYBRIDGE_EMBED_BASE_URL=https://your-new-api/v1
-MEMORYBRIDGE_EMBED_API_KEY=...
-MEMORYBRIDGE_EMBED_MODEL=qwen3-embedding:0.6b
-MEMORYBRIDGE_EMBED_DIM=1024
+```json
+{
+  "alias": "device-lab-1-linux",
+  "connector": "ssh_exec",
+  "parameters": {"command": "hostname"}
+}
 ```
 
-In this example, `embedding-channel` is the New API channel label; the model sent to the
-OpenAI-compatible `/embeddings` endpoint is `qwen3-embedding:0.6b`, which returns 1024-dimensional vectors. The
-`analysis-channel` channel is not on MemoryBridge's reliability path; it may be used by an agent or curator for
-optional analysis without affecting capture, storage or recovery.
+## Run a local memory server
 
-The worker asynchronously builds a generation-scoped fallback collection such as
-`memorybridge_fallback__<model-hash>__<dimension>`. A model/dimension change therefore creates a fresh disposable
-index instead of corrupting an old embedding space. If the model device is offline, raw writes continue and remain
-`index_status=pending`; the worker catches up automatically when the model returns. Search degrades to lexical/raw.
-
-You may also point `MEMORYBRIDGE_VECTOR_COLLECTIONS` at existing Qdrant vector collections whose vectors are
-compatible with the configured embedding model. This lets MemoryBridge use a current snapshot/index without
-forcing a migration.
-
-Do not list an existing collection with a different dimension as a vector candidate. In this example,
-the `legacy_memory` vectors are 768-dimensional, so they remain a source/lexical collection while new
-MemoryBridge writes use the 1024-dimensional generation-scoped fallback index.
-
-## Quick deployment
+Use Python 3.11–3.13 and a private Qdrant instance. This example creates a loopback-only test database. For continued use, configure persistent storage and independent recovery before collecting real sessions.
 
 ```bash
-cp .env.example .env
-$EDITOR .env
-
-# The container runs as uid/gid 10001. A bind-mounted archive path must be writable by it.
-# For a normal local filesystem, pre-create it before the first compose start:
-sudo install -d -o 10001 -g 10001 "$(grep '^MEMORYBRIDGE_ARCHIVE_DIR=' .env | cut -d= -f2-)"
-
-docker compose up -d --build
+docker run --rm -d --name memory-demo -p 127.0.0.1:6333:6333 qdrant/qdrant:v1.18.2
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install '.[dev]'
+export MEMORYBRIDGE_QDRANT_URL=http://127.0.0.1:6333
+export MEMORYBRIDGE_HOST=127.0.0.1 MEMORYBRIDGE_PORT=8765
+export MEMORYBRIDGE_PUBLIC_MCP_URL=http://127.0.0.1:8765/mcp
+export MEMORYBRIDGE_ARCHIVE_DIR="$HOME/.local/share/memorybridge/archive"
+export MEMORYBRIDGE_BEARER_TOKENS="$(python -c 'import secrets;print(secrets.token_urlsafe(32))')"
+memorybridge-server
 ```
 
-If the archive path is a CloudDrive2/FUSE mount that does not support `chown`, configure that mount so uid/gid
-`10001` can create, rename and fsync files in the archive directory before starting the worker.
+Configure a Streamable HTTP client at `http://127.0.0.1:8765/mcp` using that bearer value through its secret manager. Start with `memory_status` and `memory_search`. Run `memorybridge-worker` with the same settings for indexing and scheduled snapshots. Stop the disposable database with `docker stop memory-demo` when done.
 
-Recommended production topology:
+[.env.example](.env.example) lists supported settings. For Compose, copy it to `.env` and replace every example credential. For a native install, load selected variables via your service manager. Set `MEMORYBRIDGE_EMBED_BASE_URL`, `MEMORYBRIDGE_EMBED_MODEL` and the matching dimension to use vector search. Enable `MEMORY_SEARCH_V2` and run `memorybridge search-index-backfill` to populate the unified index. A token-only setup is useful for local testing. Use [OAuth introspection](docs/SHARED_MCP_OAUTH.md) with explicit subjects and scopes for remote access. All clients on the same deployment share the configured memory collections.
 
-```text
-Internet -> HTTPS reverse proxy :443 -> MemoryBridge :8765 -> 127.0.0.1:6333 Qdrant
-                                                     -> New API model node (optional)
-CloudDrive2 mount <---------------- archive worker
-```
+## Enable Device-Bridge
 
-Do **not** expose Qdrant publicly. Keep `MEMORYBRIDGE_HOST=127.0.0.1` when the HTTPS reverse proxy runs on the same
-host. Static `MEMORYBRIDGE_BEARER_TOKENS` are intended for a single trusted operator; use a distinct token per
-device and rotate a leaked token immediately.
-
-The worker is intentionally boring: it retries pending vector indexing and periodically creates archives. Point
-`MEMORYBRIDGE_ARCHIVE_DIR` at a CloudDrive2-mounted directory if desired.
-
-To keep separate backups for the two durable collections, install the optional host
-backup unit below so MemoryBridge's own durable `memorybridge_raw` records and `memorybridge_meta` sequence/ack
-metadata are archived without changing other jobs. Configure the example container name and path before use.
+1. Follow the [controller and enrollment guide](packages/device-bridge/README.md) to initialize the relay and enroll a machine. The machine connects outward to a restricted SSH relay account. A public inbound port on the workstation is unnecessary. Keep the relay and any HTTPS enrollment endpoint reachable only by intended clients.
+2. For shell access, initialize `memorybridge vault-init` once as the service user. Keep the Vault database and master key outside the source tree and memory archive. Enable the Vault and limit `MEMORYBRIDGE_VAULT_ACL` to the authorized principal and alias. Grant the separate `credentials` scope. Set `DEVICE_BRIDGE_VAULT_CONTAINER` on the controller to the actual API container name if needed. Use `device-bridge vault-register lab-1` for an existing registration.
+3. In the private controller state directory, normally `/var/lib/device-bridge-controller`, create `mcp-export.json` and optionally `gui-export.json` as owner-only files. Each takes an `output` absolute path and an optional read-only `group`. Select `catalog.json` for discovery and `gui-registry.json` for desktop access. Make the output directory readable by the server group only. Set `MEMORYBRIDGE_DEVICE_GROUP_ID` to that group’s numeric ID for Compose.
+4. On an enrolled machine with an interactive session, enable standard GUI permissions and export the inventories. Use `gui-disable` to revoke desktop access independently.
 
 ```bash
-sudo deploy/install-memorybridge-cloud-backup.sh
-sudo systemctl start memorybridge-cloud-backup.service  # optional immediate first run
+device-bridge status lab-1
+device-bridge gui-enable lab-1 --permission-mode standard
+device-bridge gui-status lab-1
+device-bridge export-mcp-catalog
+device-bridge export-gui-registry
 ```
 
-The sample timer writes one independently verifiable archive per collection each day under
-`memorybridge-archive/memorybridge_raw/` and `memorybridge-archive/memorybridge_meta/`. Each run uploads the
-snapshot through the CloudDrive2 container, verifies the remote SHA-256 and sidecar, atomically advances that
-collection's `latest.json`, then removes only the newly created local Qdrant snapshot. A failed upload leaves the
-source snapshot available for retry and returns a failed systemd result.
+Configure the host running MemoryBridge before starting it. Mount the registry directory read-only in containers.
 
-## Sealed archive format
-
-For each raw/source collection the worker creates (derived fallback-vector indexes are rebuildable and are not
-archived by default):
-
-```text
-archive/<collection>/
-  <qdrant-name>.snapshot
-  <qdrant-name>.snapshot.jsonl.gz
-  <qdrant-name>.snapshot.manifest.json
+```dotenv
+MEMORYBRIDGE_DEVICE_CATALOG_PATH=/var/lib/device-bridge-mcp/catalog.json
+MEMORYBRIDGE_DEVICE_GUI_REGISTRY_PATH=/var/lib/device-bridge-mcp/gui-registry.json
+MEMORYBRIDGE_VAULT_ENABLED=true
+MEMORYBRIDGE_VAULT_REQUIRED_SCOPE=credentials
+MEMORYBRIDGE_VAULT_ACL=demo-operator=device-lab-1-linux
 ```
 
-An archive is not accepted merely because Qdrant returned a snapshot filename. MemoryBridge immediately restores
-the new snapshot into a disposable verification collection, reads the restored records back, computes a semantic
-fingerprint, and generates the portable `JSONL.GZ` from that restored copy. Only then is the manifest finalized.
-The manifest also contains SHA-256 hashes. Restore verifies the files and semantic fingerprint and refuses to
-overwrite a live collection unless `--force` is explicit.
+The GUI registry contains connection secrets. Its permissions are independent of the key-free catalog. Only expose desktop tools to trusted clients. Screenshots and command output can include private material.
+
+## Living Truth and recovery
+
+- Use `memorybridge-daily-summary --dry-run` to review the selected sources. Configure model routing in [the summary example](deploy/memorybridge-daily-summary.env.example). `MEMORYBRIDGE_ENTITY_HINTS` supplies spellings to the summary and consolidation prompts.
+- `memorybridge consolidate-facts --dry-run` previews proposed facts. Consolidation verifies evidence against the source. Higher-authority observations supersede stale statements and keep the previous versions.
+- For automatic grounding, point `MEMORYBRIDGE_GROUNDING_FILE` at a local JSON array such as `[{"fact_key":"infra.lab.host","domain":"infra","statement":"The build host is lab-1."}]`. Use a regular file owned by the service account or root, mode `0600`. `memorybridge ground-reality --no-local-files` imports those observations without updating agent documents. The daily job can also refresh `LIVE_FACTS.md` and `AGENTS.md`. Without an observation file this import is idle.
+- Review [source backups](docs/BACKUP_RECOVERY_RUNBOOK.md), [upload scope](docs/RAW_UPLOAD_SCOPE_INVARIANT.md) and [isolated recovery](docs/ENCRYPTED_RECOVERY_PROCEDURE.md). For encrypted CloudDrive2 uploads configure `MEMORYBRIDGE_BACKUP_ENCRYPTION=age` and `MEMORYBRIDGE_BACKUP_AGE_IDENTITY`. Keep a separate recovery key. Verify snapshots and replay into an isolated database before relying on the result.
+
+For optional backup jobs, set `MEMORYBRIDGE_BACKUP_CLOUD_CONTAINER` to your container name and `MEMORYBRIDGE_BACKUP_REMOTE_ROOT` to a directory inside it. The sample uses `archive-drive` and `/CloudDrive/memorybridge-archive`. Confirm these values and the upload policy before installing the timer.
+
+## Integrations and tests
+
+[Codex](integrations/codex/) · [Claude Code](integrations/claude-code/) · [DeepSeek Harness](integrations/dsh/) · [OpenClaw](integrations/openclaw/) · [Hermes](integrations/hermes/) · [ChatGPT](integrations/chatgpt/) · [Antigravity transcript import](memorybridge/daily_summary.py). Pair with [agent-web](https://github.com/Shermanxwz/agent-web) or aggregate tools with [mcp-gateway](https://github.com/Shermanxwz/mcp-gateway).
 
 ```bash
-memorybridge snapshot-create --collection memorybridge_raw
-memorybridge archive-verify /path/to/archive/...manifest.json
-memorybridge restore-latest memorybridge_raw --force
+python -m pytest -ra tests/
+ruff check memorybridge scripts tests
+(cd packages/device-bridge && python -m pytest -ra tests/)
 ```
 
-### Client/archive verification node
-
-When the server's backup job writes raw Qdrant snapshots to a CloudDrive2/FUSE mount, the client device can verify
-that external format without pretending to be the Qdrant host:
-
-For a strict client-side permission boundary, add a dedicated read-only CloudDrive2 mount for the backup subtree.
-CloudDrive2's Linux advanced mount settings support an explicit UID, GID and permission mode; keep the broad
-interactive mount separate from this verification mount:
-
-```toml
-[[mount_points]]
-name = "MemoryBridge archive verifier"
-source_path = "/archive/memorybridge"
-mount_point = "/opt/memorybridge-archive"
-read_only = true
-uid = 0
-gid = 0
-permission = "0700"
-local_mount = false
-auto_mount = true
-```
-
-Then verify each collection directory independently:
-
-```bash
-memorybridge deployment-seal \
-  --archive-dir /opt/memorybridge-archive/memorybridge_raw \
-  --archive-only
-
-memorybridge deployment-seal \
-  --archive-dir /opt/memorybridge-archive/memorybridge_meta \
-  --archive-only
-```
-
-This read-only check validates `latest.json`, every retained `.snapshot` against its `.sha256` sidecar, the latest
-snapshot tar structure, the recorded 03:00-hour timestamp, retention inventory and owner-only permissions. The
-timestamp check proves the time of a retained artifact; it cannot prove that the server's daily job never missed a
-run. Add `--max-age-hours 30` when freshness is part of the operator's policy. The ordinary broad CloudDrive2 mount
-may still use its interactive permissions; the dedicated verification mount is the one covered by the owner-only
-seal gate.
-
-For a destructive recovery drill, point the command at a dedicated temporary Qdrant instance. It generates or
-accepts only a `__memorybridge_seal_` collection name, restores the snapshot, reads it back, and confirms cleanup:
-
-```bash
-memorybridge deployment-seal \
-  --archive-dir /opt/memorybridge-archive/memorybridge_raw \
-  --drill-qdrant-url http://127.0.0.1:16333 \
-  --latest-only
-```
-
-The drill URL is never inferred from the live Qdrant URL. Do not point it at a production Qdrant. The command only
-reports full `SEALED` when archive security/integrity, an explicit live Qdrant probe, an explicit read-only MCP
-`memory_status` probe and the isolated recovery drill all pass. `python scripts/deployment_seal.py ...` is an
-equivalent checkout-local entry point.
-
-## Zero-friction capture
-
-The important rule is **never perform network work inside a host-agent shutdown/message hook**. Hooks only fsync a
-small local file. A background spool daemon performs MCP delivery with exponential backoff.
-
-Run on each client device as a background process, or install the included user service:
-
-```bash
-memorybridge spool-sync --daemon
-```
-
-For the included systemd user unit, store persistent client settings in `~/.config/memorybridge.env`:
-
-```env
-MEMORYBRIDGE_MCP_URL=https://memory.example.com/mcp
-MEMORYBRIDGE_MCP_TOKEN=YOUR_DEVICE_TOKEN
-MEMORYBRIDGE_SPOOL_DIR=~/.memorybridge/spool
-```
-
-Then install and enable it:
-
-```bash
-mkdir -p ~/.config/systemd/user
-cp deploy/systemd/memorybridge-spool.service ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user enable --now memorybridge-spool.service
-```
-
-### Self-serve client enrollment
-
-The URL alone is not a credential and is never sufficient for a client enrollment. The endpoint requires HTTPS and
-a bearer token; possession of a token authorizes MemoryBridge reads and writes, so issue one distinct token per
-device and rotate it immediately if exposed. Do not put a token in a repository, shell history, process argument, or
-chat message.
-
-After installing this package in the same environment as the host agent, put the device token in an owner-only file
-and create the client environment file:
-
-```bash
-install -d -m 700 ~/.config ~/.memorybridge/spool
-install -m 600 /dev/null ~/.config/memorybridge.token
-# Edit ~/.config/memorybridge.token with the device token, then:
-cat > ~/.config/memorybridge.env <<'EOF'
-MEMORYBRIDGE_MCP_URL=https://api.example.com/memorybridge/mcp
-MEMORYBRIDGE_MCP_TOKEN_FILE=~/.config/memorybridge.token
-MEMORYBRIDGE_SPOOL_DIR=~/.memorybridge/spool
-EOF
-chmod 600 ~/.config/memorybridge.env
-```
-
-For Codex, configure the MCP server and merge `integrations/codex/hooks.json.example` into `~/.codex/hooks.json`
-without replacing unrelated hooks. The current Codex CLI form is:
-
-```bash
-codex mcp add memorybridge \
-  --url https://api.example.com/memorybridge/mcp \
-  --bearer-token-env-var MEMORYBRIDGE_MCP_TOKEN
-codex mcp list
-```
-
-For a persistent setup that does not depend on shell environment inheritance, use the checked-in header helper in
-`scripts/memorybridge_codex_headers.py` and point `http_headers_helper` at its absolute path in
-`~/.codex/config.toml`. The helper reads the protected token file and emits only the Authorization header.
-
-For Hermes, install the package in Hermes' Python environment, copy `integrations/hermes/` to
-`~/.hermes/plugins/memorybridge/`, enable it, and add the remote MCP server to `~/.hermes/config.yaml`. Keep the
-token in `~/.hermes/.env` with mode `0600`:
-
-```yaml
-mcp_servers:
-  memorybridge:
-    url: https://api.example.com/memorybridge/mcp
-    headers:
-      Authorization: "Bearer ${MCP_MEMORYBRIDGE_API_KEY}"
-    enabled: true
-```
-
-Then validate both halves:
-
-```bash
-hermes plugins doctor ~/.hermes/plugins/memorybridge --ci
-hermes mcp test memorybridge
-memorybridge status
-```
-
-MCP registration without the native hook/plugin is a tool-connected client, not an automatically captured client.
-OpenClaw follows the same rule: install its typed capture plugin and run its MCP probe. The server cannot make an
-arbitrary MCP consumer auto-capture because MCP has no access to that consumer's conversation lifecycle.
-
-Integration examples live in `integrations/`:
-
-- `integrations/codex/` — native `UserPromptSubmit` + `Stop` local fsync and `SessionEnd` persisted-transcript reconciliation.
-- `integrations/openclaw/` — typed `message_received` + `agent_end` local capture plugin and remote MCP configuration.
-- `integrations/hermes/` — native `on_session_finalize` hook reading Hermes' already-persisted `SessionDB` and locally spooling it.
-
-The integrations are intentionally thin. They capture/sync; they do not duplicate each agent's native memory logic.
-
-## Operating model
-
-Normal operation requires no UI and no manual memory management. Useful engineering commands are deliberately
-limited:
-
-```bash
-memorybridge status
-memorybridge index-once
-memorybridge spool-sync
-memorybridge snapshot-create
-memorybridge archive-verify "$MANIFEST"
-memorybridge restore-latest "$COLLECTION" --force
-memorybridge deployment-seal --archive-dir /path/to/external-snapshot-archive --archive-only
-```
-
-## Failure behavior
-
-| Failure | Behavior |
-|---|---|
-| MCP/network unavailable on a client | local spool keeps records and retries later |
-| malformed local spool record | quarantined; later valid records continue |
-| New API / embedding model unavailable | writes continue; vector indexing stays pending; lexical/raw retrieval works |
-| fallback vector collection unavailable | lexical -> raw/recent |
-| host agent native index unavailable | `memory_search` provides server fallback |
-| Qdrant restart | clients keep spooling; server resumes after Qdrant returns |
-| live collection corrupted/lost | verified archive restore; JSONL.GZ remains readable even if snapshot compatibility changes |
-
-## Scope boundary
-
-MemoryBridge is a **memory source and recovery fabric**, not a universal memory intelligence layer. The durable API
-returns semantic records rather than Qdrant/HNSW internals. Models, indexes, agents and even MCP itself are treated
-as replaceable adapters around durable memory.
-
-See [ARCHITECTURE.md](ARCHITECTURE.md) and [SECURITY.md](SECURITY.md).
+Use a disposable Qdrant for `MEMORYBRIDGE_E2E_QDRANT_URL`. The [hosted CI workflow](.github/workflows/ci.yml) shows how to exercise native SSH, PowerShell, and the pinned GUI driver.

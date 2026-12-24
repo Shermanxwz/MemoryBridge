@@ -1,0 +1,20 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "device-bridge",
+  "version": "0.1.0",
+  "description": "Discover enrolled Windows and Linux devices and use their existing MemoryBridge credentials.",
+  "author": {"name": "ExampleTeam"},
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Device-Bridge",
+        "shortDescription": "发现设备并衔接 MemoryBridge",
+        "longDescription": "查找已接入的 Windows/Linux 设备，取得准确的 MemoryBridge 凭据别名和调用指引。设备操作继续通过已授权的 MemoryBridge 执行。",
+        "developerName": "ExampleTeam",
+        "category": "Developer Tools",
+        "capabilities": [],
+        "defaultPrompt": "帮我查找已接入的设备，并通过 MemoryBridge 完成设备上的任务。"
+      }
+    }
+  }
+}

@@ -87,6 +87,10 @@ class SearchHit(BaseModel):
     score: float
     collection: str
     payload: dict[str, Any] = Field(default_factory=dict)
+    source_collection: str | None = None
+    source_id: str | None = None
+    created_at: str | None = None
+    match_type: Literal["vector", "text_exact", "text"] | None = None
 
 
 class SearchResult(BaseModel):
@@ -94,6 +98,8 @@ class SearchResult(BaseModel):
     degraded: bool
     hits: list[SearchHit]
     diagnostics: dict[str, Any] = Field(default_factory=dict)
+    strategy: Literal["legacy", "hybrid"] = "legacy"
+    coverage_complete: bool = False
 
 
 class Ack(BaseModel):

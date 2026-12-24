@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily encrypted MemoryBridge service-state backup
+
+[Timer]
+OnCalendar=*-*-* 03:25:00
+Persistent=true
+AccuracySec=1min
+Unit=memorybridge-service-backup.service
+
+[Install]
+WantedBy=timers.target

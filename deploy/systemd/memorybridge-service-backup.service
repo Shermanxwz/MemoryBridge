@@ -1,0 +1,20 @@
+[Unit]
+Description=Encrypted MemoryBridge OAuth/vault/config backup and isolated restore drill
+Requires=docker.service
+After=docker.service network-online.target memorybridge-cloud-backup.service
+Wants=network-online.target
+StartLimitIntervalSec=2h
+StartLimitBurst=4
+
+[Service]
+Type=oneshot
+User=root
+UMask=0077
+Environment=PYTHONPATH=/opt/memorybridge
+EnvironmentFile=/etc/memorybridge/cloud-backup.env
+ExecStart=/opt/memorybridge-venv/bin/python /opt/memorybridge/scripts/memorybridge_service_backup.py
+ExecStopPost=/opt/memorybridge-venv/bin/python /opt/memorybridge/scripts/memorybridge_backup_status.py mark-if-failed service-assets
+TimeoutStartSec=2h
+Restart=on-failure
+RestartPreventExitStatus=79
+RestartSec=15min
